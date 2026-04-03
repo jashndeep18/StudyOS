@@ -181,3 +181,20 @@ export const getWeakAreas = async (userId) => {
   if (error) throw error;
   return data || [];
 };
+
+// ── CHEATING LOGS ─────────────────────────────
+export const logCheatEvent = async ({ userId, quizId, eventType }) => {
+  if (!userId || !quizId) return;
+  try {
+    const { error } = await supabase.from('cheating_logs').insert({
+      user_id:    userId,
+      quiz_id:    quizId,
+      event_type: eventType,
+    });
+    if (error && !error.message?.includes('does not exist')) {
+      console.warn('[AntiCheat] DB log error:', error.message);
+    }
+  } catch (err) {
+    console.warn('[AntiCheat] DB log silent fail:', err.message);
+  }
+};

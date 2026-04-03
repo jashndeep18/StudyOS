@@ -1,9 +1,10 @@
 // src/pages/QuizPage.jsx
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { createQuiz, submitQuiz } from '../services/db';
 import { generateQuiz } from '../services/ai';
 import { Card, Btn, Input, Select, Badge, ProgressBar, ErrorBox, PageHeader } from '../components/ui';
+import AntiCheatSystem from '../components/AntiCheatSystem';
 import toast from 'react-hot-toast';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
@@ -37,19 +38,28 @@ export default function QuizPage() {
     } finally { setLoading(false); }
   };
 
-  const doSubmit = async () => {
-    if (Object.keys(answers).length < quiz.questions.length) {
+  // forced=true when called by anti-cheat auto-submit (skips answer count guard)
+  const doSubmit = async (forced = false) => {
+    if (!forced && Object.keys(answers).length < quiz.questions.length) {
       toast.error(`Answer all ${quiz.questions.length} questions first!`); return;
     }
+    if (submitting) return; // prevent double-submit
     setSubmitting(true); setError('');
     try {
       const res = await submitQuiz(quiz.id, profile.id, answers, quiz.questions);
       setResult(res); setSubmitted(true);
-      toast.success(`You scored ${res.score}%! 🎯`);
+      if (forced) {
+        toast.error('Quiz auto-submitted due to cheating violations! 🚨', { duration: 5000 });
+      } else {
+        toast.success(`You scored ${res.score}%! 🎯`);
+      }
     } catch (err) {
       setError(err.message || 'Submission failed');
     } finally { setSubmitting(false); }
   };
+
+  // Callback for AntiCheatSystem to force-submit
+  const handleAutoSubmit = () => doSubmit(true);
 
   const reset = () => {
     setQuiz(null); setAnswers({}); setCurrentQ(0);
@@ -144,8 +154,18 @@ export default function QuizPage() {
   const q = quiz.questions[currentQ];
   const answeredCount = Object.keys(answers).length;
 
+  const isHardMode = quiz.difficulty === 'hard';
+
   return (
-    <div className="page-enter max-w-3xl space-y-6">
+    <div className="page-enter max-w-3xl space-y-6" style={isHardMode ? { paddingTop: '52px' } : {}}>
+      {/* Anti-Cheat proctoring — only activates on hard difficulty */}
+      <AntiCheatSystem
+        userId={profile?.id}
+        quizId={quiz.id}
+        onAutoSubmit={handleAutoSubmit}
+        isHardMode={quiz.difficulty === 'hard'}
+      />
+
       <div className="flex items-center justify-between">
         <div>
           <h2 className="font-syne font-bold text-2xl text-white">{quiz.topic}</h2>

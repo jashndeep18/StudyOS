@@ -43,9 +43,83 @@ const callGroqWithHistory = async (messages, systemPrompt, maxTokens = 1500) => 
   return data.choices?.[0]?.message?.content ?? '';
 };
 
+/**
+ * Strips markdown fences and parses JSON.
+ * If parsing fails due to a truncated response (common with AI APIs),
+ * attempts to repair the JSON by closing any open structures.
+ */
 const parseJSON = (text) => {
-  const clean = text.replace(/```json\n?|\n?```/g, '').trim();
-  return JSON.parse(clean);
+  const clean = text.replace(/```json\n?|\n?```/g, '').replace(/^```\n?|\n?```$/g, '').trim();
+
+  // First try: direct parse
+  try {
+    return JSON.parse(clean);
+  } catch (_) {}
+
+  // Second try: extract complete question objects
+  try {
+    const questions = [];
+    
+    // More robust regex to match complete question objects
+    const singleQuoteRegex = /\{\s*"q"\s*:\s*"([^"]*?)"\s*,\s*"options"\s*:\s*\[([\s\S]*?)\]\s*,\s*"answer"\s*:\s*(\d+)\s*,\s*"explanation"\s*:\s*"([^"]*?)"\s*\}/g;
+    
+    let match;
+    while ((match = singleQuoteRegex.exec(clean)) !== null) {
+      try {
+        // Reconstruct the complete question object
+        const q = match[1];
+        const optionsStr = match[2];
+        const answer = parseInt(match[3]);
+        const explanation = match[4];
+        
+        // Parse options array
+        const optionsRegex = /"([^"]*)"/g;
+        const options = [];
+        let optMatch;
+        while ((optMatch = optionsRegex.exec(optionsStr)) !== null) {
+          options.push(optMatch[1]);
+        }
+        
+        if (options.length === 4 && answer >= 0 && answer < 4) {
+          questions.push({ q, options, answer, explanation });
+        }
+      } catch (e) {
+        // Skip malformed questions
+      }
+    }
+    
+    if (questions.length > 0) {
+      return { questions };
+    }
+    
+    // Third try: close open structures
+    let fixed = clean;
+    fixed = fixed.replace(/,\s*[\]\}]\s*$/, ''); // strip trailing comma before bracket
+    fixed = fixed.replace(/,\s*$/, ''); // strip trailing comma
+    
+    // Count open brackets and braces
+    const opens = (fixed.match(/\[/g) || []).length;
+    const closes = (fixed.match(/\]/g) || []).length;
+    const openBraces = (fixed.match(/\{/g) || []).length;
+    const closeBraces = (fixed.match(/\}/g) || []).length;
+    
+    // Close open strings (unterminated strings at end)
+    if (fixed.endsWith(',')) {
+      fixed = fixed.slice(0, -1);
+    }
+    const quoteCount = (fixed.match(/"/g) || []).length;
+    if (quoteCount % 2 === 1) {
+      fixed = fixed + '"';
+    }
+    
+    // Close braces and brackets
+    for (let i = 0; i < openBraces - closeBraces; i++) fixed += '}';
+    for (let i = 0; i < opens - closes; i++) fixed += ']';
+    
+    return JSON.parse(fixed);
+  } catch (repairErr) {
+    throw new Error('Failed to parse AI response. Please try again. Error: ' + repairErr.message);
+  }
 };
 
 // ── CHATBOT ──────────────────────────────────
@@ -163,6 +237,9 @@ export const generateQuiz = async ({ topic, difficulty, count }) => {
     hard:   'Higher-order thinking, edge cases, multi-step reasoning.',
   };
 
+  // Use higher token limit for more questions, and instruct for concise explanations
+  const maxTokens = count <= 3 ? 1500 : count <= 5 ? 2500 : 4000;
+
   const text = await callGroq(
     `Create exactly ${count} MCQ questions on "${topic}" at ${difficulty} difficulty.
 Difficulty guide: ${difficultyGuide[difficulty] || difficultyGuide.medium}
@@ -174,18 +251,19 @@ Return ONLY this JSON, absolutely no other text:
       "q": "Complete question text here?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "answer": 0,
-      "explanation": "Clear explanation of why this answer is correct and others are wrong."
+      "explanation": "Why the answer is correct (max 20 words)."
     }
   ]
 }
 
 Rules:
-- "answer" = 0-based index of correct option
-- All 4 options must be plausible (no obviously wrong choices)
+- "answer" = 0-based index of correct option (integer)
+- All 4 options must be plausible
 - Questions must cover different aspects of the topic
-- Explanations must be educational (1-2 sentences)`,
-    'You are a quiz master. Return ONLY valid JSON. No markdown, no text outside the JSON.',
-    2000
+- Keep explanations under 20 words to avoid truncation
+- Output COMPLETE JSON — do not cut off mid-response`,
+    'You are a quiz master. Return ONLY valid, complete JSON. No markdown, no text outside the JSON. Keep all strings concise.',
+    maxTokens
   );
   return parseJSON(text);
 };
